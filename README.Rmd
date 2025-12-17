@@ -1,0 +1,360 @@
+---
+title: "FinalProject"
+author: "Owen Arnold"
+date: "2025-12-03"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(lubridate)
+```
+
+### Introduction
+
+```{r cars}
+ufc_raw <- read_csv("ufc-master.csv")
+
+#glimpse(ufc_raw)
+```
+
+```{r}
+#Age findings
+
+ufc <- ufc_raw %>%
+  mutate(
+    RedExperience = RedLosses + RedWins + RedDraws,
+    BlueExperience = BlueLosses + BlueWins + BlueDraws,
+    ExpDif = RedExperience - BlueExperience,
+      
+   red_won = case_when(
+      Winner == "Red"  ~ TRUE,
+      Winner == "Blue" ~ FALSE,
+      TRUE             ~ NA
+    )
+  ) %>%
+   mutate(
+    older_fighter_won = case_when(
+      AgeDif > 0  ~ red_won,        # red older
+      AgeDif < 0  ~ !red_won,       # blue older
+      AgeDif == 0 ~ NA              # same age
+    ),
+    more_exp_won = case_when(
+      ExpDif > 0  ~ red_won,
+      ExpDif < 0  ~ !red_won,
+      ExpDif == 0 ~ NA
+    )
+  )
+
+ufc_clean <- ufc %>%
+  filter(!is.na(older_fighter_won),
+         !is.na(more_exp_won))
+
+#Overall win rate for older fighters
+
+age_overall <- ufc_clean %>%
+  summarise(
+    n = n(),
+    win_rate_older = mean(older_fighter_won)
+  )
+
+age_overall
+
+
+```
+
+### Discussion
+Being an older fighter does not have an advantage in the ufc. older fighters are slightly less likey to win, but not enough to make a real difference. This is a suprsising finding, it is commonly beleived that younger fighters have an advantage over older opponents because of their stamina and athleticism.
+
+### Win rate vs age difference
+```{r}
+age_summary <- ufc_clean %>%
+  # bin age difference into 2-year windows centered at 0
+  mutate(AgeDifBin = cut_width(AgeDif, width = 2, center = 0)) %>%
+  group_by(AgeDifBin) %>%
+  summarise(
+    n = n(),
+    win_rate_older = mean(older_fighter_won),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(AgeDifBin), n >= 30) # drop tiny-sample bins
+
+age_summary
+
+ufc_clean %>%
+  mutate(
+    age_gap = abs(AgeDif), 
+    younger_won = !older_fighter_won  # invert the variable
+  ) %>%
+  mutate(age_gap_bin = cut_width(age_gap, width = 2, boundary = 0)) %>%
+  group_by(age_gap_bin) %>%
+  summarise(
+    n = n(),
+    win_rate_younger = mean(younger_won),
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(x = age_gap_bin, y = win_rate_younger, group = 1)) +
+  geom_line() +
+  geom_point() +
+  labs(
+    title = "Younger Fighter Win Rate vs Age Gap",
+    x = "Age gap (years)",
+    y = "Win rate of younger fighter"
+  ) +
+  coord_cartesian(ylim = c(0,1))
+
+
+```
+
+### Discussion
+This plot once again shows that age difference statistically doesn't effect the outcome of a fight one way or another. Even with very large age differences (14-18 years) the win rate of the younger fighter is 50%.
+Why this happens - Huge age differences normally only happen when the older fighter is still elite despite their age, or the younger fighter is not necessarily favored. Old fighters normally retire if they feel like they can't keep up anymore.
+
+```{r}
+#Experience findings
+
+### 1. Overall win rate for more experienced fighter
+
+exp_overall <- ufc_clean %>%
+  summarise(
+    n = n(),
+    win_rate_more_exp = mean(more_exp_won)
+  )
+
+#exp_overall
+
+exp_summary <- ufc_clean %>%
+  mutate(ExpDifBin = cut_width(ExpDif, width = 2, center = 0)) %>%
+  group_by(ExpDifBin) %>%
+  summarise(
+    n = n(),
+    win_rate_more_exp = mean(more_exp_won),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(ExpDifBin), n >= 30)
+
+#exp_summary
+
+exp_gap_summary <- ufc_clean %>%
+  mutate(
+    exp_gap = abs(ExpDif),           # collapse positive/negative into one metric
+    less_exp_won = !more_exp_won       # invert so TRUE means less experienced fighter won
+  ) %>%
+  mutate(exp_gap_bin = cut_width(exp_gap, width = 2, boundary = 0)) %>%
+  group_by(exp_gap_bin) %>%
+  summarise(
+    n = n(),
+    win_rate_less_exp = mean(less_exp_won, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(n >= 20)                       # avoid tiny bins
+
+#exp_gap_summary
+
+ggplot(exp_gap_summary,
+       aes(x = exp_gap_bin, y = win_rate_less_exp, group = 1)) +
+  geom_line() +
+  geom_point() +
+  labs(
+    title = "Less Experienced Fighter Win Rate vs Experience Gap",
+    x = "Experience gap (total fights)",
+    y = "Win rate of less experienced fighter"
+  ) +
+  coord_cartesian(ylim = c(0,1))
+
+```
+### Discussion
+Once again we see that the win rate of more experienced fighters in the UFC is about 50% meaning more experience is not necessarily a factor when picking a winner in a fight. However we can see that when there is a significantly large gap in experience (8-20 fights) the less experience fighter is more likely to win. This is another surprising finding because it's intuitive to think that a more experienced fighter is more likely to win.
+Why this happens - Match ups with large experience difference often involve a rising contender versus an older vet. However experience overall is not a good predictor of fight outcome.
+
+
+### Combined Age and Experience Analysis
+
+```{r combined-analysis, message=FALSE, warning=FALSE}
+library(dplyr)
+library(ggplot2)
+library(scales)
+
+# Start from ufc_clean, which already has:
+# age_diff (R_age - B_age), exp_diff (R_exp - B_exp), older_fighter_won
+
+ufc_combo <- ufc_clean %>%
+  mutate(
+    # who won, from the younger fighter's perspective
+    younger_won = !older_fighter_won,
+
+    # absolute gaps
+    age_gap = abs(AgeDif),
+    exp_gap = abs(ExpDif),
+
+    # which corner is younger?
+    younger_corner = case_when(
+      AgeDif < 0  ~ "Red",
+      AgeDif > 0  ~ "Blue",
+      TRUE          ~ NA_character_
+    ),
+
+    # which corner is more experienced?
+    moreexp_corner = case_when(
+      ExpDif > 0  ~ "Red",
+      ExpDif < 0  ~ "Blue",
+      TRUE          ~ NA_character_
+    ),
+
+    # does the younger fighter also have more experience?
+    younger_more_exp = case_when(
+      younger_corner == "Red"  & moreexp_corner == "Red"  ~ TRUE,
+      younger_corner == "Blue" & moreexp_corner == "Blue" ~ TRUE,
+      younger_corner == "Red"  & moreexp_corner == "Blue" ~ FALSE,
+      younger_corner == "Blue" & moreexp_corner == "Red"  ~ FALSE,
+      TRUE ~ NA
+    ),
+
+    scenario = case_when(
+      younger_more_exp ~ "Younger & More Experienced",
+      younger_more_exp == FALSE ~ "Younger & Less Experienced",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(scenario), !is.na(younger_won))
+
+
+
+
+
+ufc_combo <- ufc_combo %>%
+  mutate(age_gap_bin = cut_width(age_gap, width = 4, boundary = 0))
+
+combo_detail <- ufc_combo %>%
+  group_by(scenario, age_gap_bin) %>%
+  summarise(
+    n = n(),
+    younger_win_rate = mean(younger_won),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(age_gap_bin), n >= 20)
+
+#combo_detail
+
+ggplot(combo_detail,
+       aes(x = age_gap_bin, y = younger_win_rate, group = 1)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~ scenario) +
+  scale_y_continuous(labels = percent_format(accuracy = 1),
+                     limits = c(0.3, 0.7)) +
+  labs(
+    title = "Younger Fighter Win Rate vs Age Gap\nby Whether Younger Fighter is More or Less Experienced",
+    x = "Age gap (years)",
+    y = "Win rate of younger fighter"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+### Discussion
+The interaction between age and experience reveals two opposite patterns. Younger fighters who have less experience gain a strong advantage as the age gap increases, with win rates climbing from roughly 50% to almost 70% when they are 12–16 years younger. However, when younger fighters are actually more experienced than their opponents, the pattern reverses: their win rate declines as the age gap widens, falling below 40% at large age differences. This suggests that older fighters who remain active at high levels tend to be unusually skilled, and their experience compensates for age-related physical decline. Overall, experience fundamentally changes how age influences fight outcomes.
+
+
+
+### Skepticism and Robustness Checks
+
+```{r skepticism-setup, message=FALSE, warning=FALSE}
+hw <- ufc_combo %>%
+filter(WeightClass == "Heavyweight")
+
+hw_summary <- hw %>%
+group_by(scenario, age_gap_bin) %>%
+summarise(
+n = n(),
+younger_win_rate = mean(younger_won),
+.groups = "drop"
+) %>%
+filter(n >= 15)
+
+ggplot(hw_summary,
+aes(x = age_gap_bin, y = younger_win_rate, group = 1)) +
+geom_line() +
+geom_point() +
+facet_wrap(~ scenario) +
+scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+labs(
+title = "Heavyweights Only: Younger Fighter Win Rate vs Age Gap",
+x = "Age gap",
+y = "Win rate of younger fighter"
+) +
+theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+experienced_only <- ufc_combo %>%
+filter(RedExperience >= 5, BlueExperience >= 5)
+
+exp_summary <- experienced_only %>%
+group_by(scenario, age_gap_bin) %>%
+summarise(
+n = n(),
+younger_win_rate = mean(younger_won),
+.groups = "drop"
+) %>%
+filter(n >= 20)
+
+ggplot(exp_summary,
+aes(x = age_gap_bin, y = younger_win_rate, group = 1)) +
+geom_line() +
+geom_point() +
+facet_wrap(~ scenario) +
+scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+labs(
+title = "Fighters with 5+ Fights Only",
+x = "Age gap",
+y = "Win rate of younger fighter"
+) +
+theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+
+
+modern <- ufc_combo %>%
+filter(year(Date) >= 2010)
+
+modern_summary <- modern %>%
+group_by(scenario, age_gap_bin) %>%
+summarise(
+n = n(),
+younger_win_rate = mean(younger_won),
+.groups = "drop"
+) %>%
+filter(n >= 20)
+
+ggplot(modern_summary,
+aes(x = age_gap_bin, y = younger_win_rate, group = 1)) +
+geom_line() +
+geom_point() +
+facet_wrap(~ scenario) +
+scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+labs(
+title = "Modern UFC Only (2010+)",
+x = "Age gap",
+y = "Win rate of younger fighter"
+) +
+theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+```
+### Discussion
+In the heavyweight division the interaction is noisier. Win rates stay close to 50% and neither scenario shows a strong, consistent trend. This is probably because there are fewer heavyweight fights and power ages differently, so I treat the heavyweight‐only results as inconclusive rather than contradictory.
+
+When I restrict to fighters who already have at least five career fights, the main pattern becomes even cleaner. Younger but less experienced fighters win more often as the age gap grows, while younger but more experienced fighters win less often as the age gap grows. This means my original interaction is not driven only by rookies or debut fighters.
+
+Limiting the data to modern UFC events (2010 and later) produces almost the same pattern as the full sample. Younger but less experienced fighters benefit more from large age gaps, and younger but more experienced fighters are hurt by large age gaps. This shows the interaction is not just an artifact of early-era UFC matchmaking.
+
+
+
+## Conclusion
+
+The goal of this project was to understand how age and experience interact to influence UFC fight outcomes. While age and experience are often discussed independently, examining them together revealed a more complex relationship than either variable alone suggested.
+
+Across the full dataset, being younger did not consistently predict higher win probability, and experience differences by themselves also produced only modest effects. However, when these two factors were combined, a clear interaction emerged. Younger fighters with less experience performed increasingly well as the age gap widened, suggesting that physical advantages associated with youth can outweigh limited experience when the opponent is significantly older. In contrast, younger fighters who were actually more experienced than their opponent saw their win rate decline as the age gap grew. This indicates that large age gaps favor older fighters only in cases where the younger fighter also holds a meaningful experience advantage an unintuitive result that highlights the importance of considering both attributes simultaneously.
+
+Robustness checks confirmed that this interaction was not a product of a single division, of extremely inexperienced fighters, or of early era UFC matchups. Heavyweight fights were more variable, but subsets restricted to fighters with five or more career bouts and to modern UFC events (2010 and later) reproduced the same underlying pattern. The stability of the results across these filters supports the conclusion that age and experience do not operate independently; instead, experience fundamentally changes how age affects performance, and vice versa.
+
+Overall, the analysis suggests that simple statements such as “youth wins” or “experience wins” are incomplete. In the UFC, the advantage of youth is strongest when accompanied by low experience, while the advantage of experience can neutralize or even reverse the benefits of youth. This interaction driven perspective provides a more accurate understanding of fight outcomes than treating age or experience in isolation.
